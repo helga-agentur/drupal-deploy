@@ -58,11 +58,6 @@ final class DrushAliases
                 if (isset($groups[$name][$env])) {
                     throw new RuntimeException("Give each Drupal website in $env a distinct name.");
                 }
-                $url = $site['url'] ?? null;
-                if (!is_string($url) || !preg_match('~\Ahttps?://\S+\z~', $url)) {
-                    throw new RuntimeException("Set a Drupal url for $name in $env.");
-                }
-
                 if ($local) {
                     $alias = ['root' => "$root/$docroot"];
                 } else {
@@ -75,7 +70,15 @@ final class DrushAliases
                     $path = self::path($site, 'path', 'web');
                     $alias = ['host' => $host, 'user' => $user, 'root' => "/home/$user/$path/$docroot"];
                 }
-                $groups[$name][$env] = $alias + ['uri' => $url];
+
+                $url = $site['url'] ?? null;
+                if ($local || $url !== null) {
+                    if (!is_string($url) || !preg_match('~\Ahttps?://\S+\z~', $url)) {
+                        throw new RuntimeException("Set a Drupal url for $name in $env.");
+                    }
+                    $alias['uri'] = $url;
+                }
+                $groups[$name][$env] = $alias;
             }
         }
 

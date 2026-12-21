@@ -299,9 +299,9 @@ If the check fails, run `ddev composer install` locally and review the diff.
 
 ## Drush aliases
 
-Use a `url` for each Drupal website. A local entry takes only a URL and
-an optional `name`. The deploy never targets `local`. For a single site,
-leave the name out in every environment.
+A local entry requires a `url` and takes an optional `name`. The deploy
+never targets `local`. For a single site, leave the name out in every
+environment.
 
 ```yaml
 environments:
@@ -324,14 +324,22 @@ gives `drush/sites/agrotech.site.yml`, `@agrotech.local` and
 for Drush site and environment names. Leave `self` reserved. App websites
 have no aliases. Naming a tenant does not limit a deploy to that tenant.
 
-Drush gets the website URL as its URI. Remote aliases use the website's
-host and user with `/home/<user>/<path>/<docroot>`. Both folders default
-to `web`. The local root is the directory Composer runs in plus the
+Drush uses `url` as the alias's `uri`. If a remote website omits `url`
+or sets it to `null`, the alias has no `uri` and Drush targets the
+default site. **Set `url` when Drupal uses the hostname to select a
+site or tenant.** The alias `name` alone cannot select a site in a
+multisite installation. Also set the URL for commands that generate
+links. Deploys require it for `checks`.
+
+Remote aliases use the website's host and user with
+`/home/<user>/<path>/<docroot>`. Both folders default to `web`.
+The local root is the directory Composer runs in plus the
 effective `docroot`, typically `/var/www/html/web` inside DDEV.
 After a host install or an edit to `deploy.yml`, run
 `ddev composer drush-aliases` to refresh the aliases inside DDEV.
-Only generated files are replaced or removed. Errors produce a warning
-and Composer continues. Check the generated files after any warning.
+Only generated files are replaced or removed. An invalid URL or a missing
+local URL leaves the previous files in place. Composer warns and continues.
+Check the aliases after any warning before running a sync.
 
 Use native Drush 13 commands with your own SSH access. Drush finds
 `vendor/bin/drush` relative to the Drupal root. Confirm the direction
@@ -423,7 +431,7 @@ does not name is refused, except at the top a key that starts with `x-`
 | `docroot` | `web` | Drupal's folder in the checkout: the web root that `composer.json` names (`extra.drupal-scaffold.locations.web-root`, such as `web/`), which `composer install` creates where the project tracks nothing in it. |
 | `app_dir` | `nextjs` | The app's folder in the repository, with `package.json` (a `build` script) and `package-lock.json`. |
 | `releases_keep` | `3` | Finished app releases kept. |
-| `environments.<name>.drupal` | required | The remote Drupal websites, each with optional `name` for [Drush aliases](#drush-aliases), `host`, `user`, `path` (checkout in the home, default `web`), `url` (checked at the end: it has to answer below 400, or 401 behind a password), `checks` (paths below `url` checked after it, with the same rule: a path such as `/user/login`, or a map with `path`, `status` (the code it has to answer with; redirects are followed unless it is a 3xx) and `contains` (text the answer has to hold; `{commit}` and `{short}` become the deployed commit), such as `{ path: /api/version, contains: "{short}" }`), `webroot` (decoupled: default `www`, outside the checkout; `web` on a website of [Ops One's](#ops-one-managed-server) type Drupal, then a `path` other than `web`), `links` (link in the home: file in the checkout; no link in the checkout, the web root or another link, nor at `~/cnf`, `~/cnf/php.ini` or `~/cnf/waf.conf`, which the deploy writes). |
+| `environments.<name>.drupal` | required | The remote Drupal websites, each with optional `name` for [Drush aliases](#drush-aliases), `host`, `user`, `path` (checkout in the home, default `web`), `url` (required for `checks`, otherwise optional. When set, it must answer below 400, or 401 behind a password), `checks` (paths below `url` checked after it, with the same rule: a path such as `/user/login`, or a map with `path`, `status` (the code it has to answer with; redirects are followed unless it is a 3xx) and `contains` (text the answer has to hold; `{commit}` and `{short}` become the deployed commit), such as `{ path: /api/version, contains: "{short}" }`), `webroot` (decoupled: default `www`, outside the checkout; `web` on a website of [Ops One's](#ops-one-managed-server) type Drupal, then a `path` other than `web`), `links` (link in the home: file in the checkout; no link in the checkout, the web root or another link, nor at `~/cnf`, `~/cnf/php.ini` or `~/cnf/waf.conf`, which the deploy writes). |
 | `environments.local.drupal` | optional | Local Drupal websites with `url` and optional `name` for [Drush aliases](#drush-aliases). |
 | `environments.<name>.app` | decoupled: required | The app websites, each with `host`, `user`, `port` (1 to 65535), `restart` (command that stops the running app and starts it anew; a reload that keeps the port open, such as `pm2 reload` in cluster mode, never passes the check), `entry` (start file in the home that the daemon runs, default `app.js`, outside `path`), `path` (default `app`), `url`, `checks` (as for Drupal). The Drupal websites' routing uses the first app website's port: it changes with the Drupal deploy, before the app's, so a new port leaves the site without its app until the app's deploy is through (deploy such a change while you watch, and again if the app's deploy fails). |
 

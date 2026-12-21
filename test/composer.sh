@@ -101,6 +101,12 @@ x-site: &site
 environments:
   local:
     drupal: [{name: demo, url: 'https://demo.ddev.site'}]
+  staging:
+    drupal: [{name: demo, host: h.example, user: stage}]
+  integration:
+    drupal:
+      - <<: *site
+        url: null
   production:
     docroot: nested/web
     drupal:
@@ -110,6 +116,19 @@ composer drush-aliases
 grep -Fq "$(pwd -P)/public" "$sites/demo.site.yml"
 grep -Fq '/home/demo/project/source/nested/web' "$sites/demo.site.yml"
 test ! -e "$sites/one.site.yml"
+
+# Missing and explicitly cleared remote URLs must omit the uri key.
+php <<'PHP'
+<?php
+require 'vendor/autoload.php';
+$aliases = Symfony\Component\Yaml\Yaml::parseFile('drush/sites/demo.site.yml');
+if ($aliases['staging'] != ['host' => 'h.example', 'user' => 'stage', 'root' => '/home/stage/web/public']
+    || $aliases['integration'] != ['host' => 'h.example', 'user' => 'demo', 'root' => '/home/demo/project/source/public']
+    || $aliases['local']['uri'] !== 'https://demo.ddev.site'
+    || $aliases['production']['uri'] !== 'https://demo.example') {
+    throw new RuntimeException('Unexpected aliases for sites with and without URLs.');
+}
+PHP
 
 # Alias errors warn without breaking Composer or deleting previous files.
 cp "$sites/demo.site.yml" ../before
@@ -121,6 +140,14 @@ warns() {
 }
 echo 'invalid: [' >deploy.yml
 warns install --no-dev
+sed 's/name: demo, url: .*/name: demo}]/' ../valid.yml >deploy.yml
+warns drush-aliases
+grep -q 'Set a Drupal url for demo in local' ../output
+for invalid in "''" 'false' 'ftp://demo.example'; do
+  sed "s|url: null|url: $invalid|" ../valid.yml >deploy.yml
+  warns drush-aliases
+  grep -q 'Set a Drupal url for demo in integration' ../output
+done
 cp ../valid.yml deploy.yml
 echo '      - <<: *site' >>deploy.yml
 warns drush-aliases
