@@ -21,7 +21,7 @@ environments:
       - host: server.example.com
         user: example-staging-backend
         path: project          # the checkout, in the website's home
-        webroot: www           # gets the routing .htaccess and the link cms
+        webroot: web           # Ops One's web root for type Drupal; gets the routing .htaccess and the link cms
         url: https://staging.example.com
         checks: [/cms/user/login]  # the url reaches the app; Drupal is below /cms
     app:
@@ -35,7 +35,7 @@ environments:
       - host: server.example.com
         user: example-integration-backend
         path: project
-        webroot: www
+        webroot: web
         url: https://integration.example.com
         checks: [/cms/user/login]  # the url reaches the app; Drupal is below /cms
     app:
@@ -49,7 +49,7 @@ environments:
       - host: server.example.com
         user: example-production-backend
         path: project
-        webroot: www
+        webroot: web
         url: https://www.example.com
         checks: [/cms/user/login]  # the url reaches the app; Drupal is below /cms
     app:

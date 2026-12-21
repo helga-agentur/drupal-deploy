@@ -205,7 +205,8 @@ deploys off one website.
    services. No `settings.local.php` or other file of settings is kept on
    a server by hand. A
    project that is not decoupled needs the website's web root to serve the
-   checkout's `web/`: set it at the hoster, or link it from `deploy.yml`
+   checkout's `web/`: set it at the hoster, or, on a website whose web
+   root is `~/www` (Ops One's type PHP), link it from `deploy.yml`
    (`links: { www: web }` makes `~/www` a link to it; a folder there is
    kept as `~/www.before-deploy`). On
    an app website, files such as `.env` in `~/app/shared/`, readable by the
@@ -294,7 +295,7 @@ does not name is refused, except at the top a key that starts with `x-`
 | `docroot` | `web` | Drupal's folder in the checkout: the web root that `composer.json` names (`extra.drupal-scaffold.locations.web-root`, such as `web/`), which `composer install` creates where the project tracks nothing in it. |
 | `app_dir` | `nextjs` | The app's folder in the repository, with `package.json` (a `build` script) and `package-lock.json`. |
 | `releases_keep` | `3` | Finished app releases kept. |
-| `environments.<name>.drupal` | required | The Drupal websites, each with `host`, `user`, `path` (checkout in the home, default `web`), `url` (checked at the end: it has to answer below 400, or 401 behind a password), `checks` (paths below `url` checked after it, with the same rule: a path such as `/user/login`, or a map with `path`, `status` (the code it has to answer with; redirects are followed unless it is a 3xx) and `contains` (text the answer has to hold; `{commit}` and `{short}` become the deployed commit), such as `{ path: /api/version, contains: "{short}" }`), `webroot` (decoupled: default `www`, outside the checkout), `links` (link in the home: file in the checkout; no link in the checkout, the web root or another link, nor at `~/cnf`, `~/cnf/php.ini` or `~/cnf/waf.conf`, which the deploy writes). |
+| `environments.<name>.drupal` | required | The Drupal websites, each with `host`, `user`, `path` (checkout in the home, default `web`), `url` (checked at the end: it has to answer below 400, or 401 behind a password), `checks` (paths below `url` checked after it, with the same rule: a path such as `/user/login`, or a map with `path`, `status` (the code it has to answer with; redirects are followed unless it is a 3xx) and `contains` (text the answer has to hold; `{commit}` and `{short}` become the deployed commit), such as `{ path: /api/version, contains: "{short}" }`), `webroot` (decoupled: default `www`, outside the checkout; `web` on a website of [Ops One's](#ops-one-managed-server) type Drupal, then a `path` other than `web`), `links` (link in the home: file in the checkout; no link in the checkout, the web root or another link, nor at `~/cnf`, `~/cnf/php.ini` or `~/cnf/waf.conf`, which the deploy writes). |
 | `environments.<name>.app` | decoupled: required | The app websites, each with `host`, `user`, `port` (1 to 65535), `restart` (command that stops the running app and starts it anew; a reload that keeps the port open, such as `pm2 reload` in cluster mode, never passes the check), `entry` (start file in the home that the daemon runs, default `app.js`, outside `path`), `path` (default `app`), `url`, `checks` (as for Drupal). The Drupal websites' routing uses the first app website's port: it changes with the Drupal deploy, before the app's, so a new port leaves the site without its app until the app's deploy is through (deploy such a change while you watch, and again if the app's deploy fails). |
 
 Paths (`path`, `webroot`, `entry`, `docroot`, `app_dir`, `theme`, `links`)
@@ -537,8 +538,9 @@ built from and when.
 
 ## Ops One Managed Server
 
-What a turbo-next project needs there, measured on 2026-12-14 and
-2026-12-16:
+What a turbo-next project needs there, measured on 2026-12-14, 2026-12-16
+and 2026-12-21 on Managed Server 10, and on 2026-12-21 in part on Managed
+Server 9; the differences found there are named:
 
 - A website's environment variables go into its Custom JSON:
   `{"envvar": {"DRUPAL_ENVIRONMENT": "staging", "…": "…"}}`. Ops One gives
@@ -552,8 +554,16 @@ What a turbo-next project needs there, measured on 2026-12-14 and
   `~/.zshenv` loads last: the shell and the cron jobs see that file, PHP
   does not, also not after `php-restart`. The deploy checks the shell's
   value only; a wrong value in the Custom JSON shows in the site.
-- Two websites per environment: one of type PHP or Drupal with the domain
-  (`webroot: www` is its web root), one of type Node.js.
+- Two websites per environment: one of type Drupal with the domain, one of
+  type Node.js. The Drupal type has a database of its own and the web root
+  `~/web` (Managed Server 9 and 10): `webroot: web`, and the checkout in a
+  folder of its own beside it, such as `path: project` (the default `web`
+  is refused), so the website keeps Ops One's web root.
+  A new website of type Drupal holds Ops One's sample `.htaccess` and
+  `index.php` there: remove both right before the first deploy, which
+  stops at a `.htaccess` that no deploy wrote. A website of type PHP has
+  the web root `~/www` (`webroot: www`), and a database, with the `DB_*`
+  variables, only where one is configured for it.
 - A new website's name: `<project>-<environment>-backend` for Drupal's and
   `<project>-<environment>-frontend` for the app's, or
   `<project>-<environment>` where a project has one website per
@@ -562,7 +572,7 @@ What a turbo-next project needs there, measured on 2026-12-14 and
   32 and cannot rename a website, so existing websites keep their names:
   the deploy takes each from `user`.
 - The Node.js website's daemon runs `~/app.js`: `entry: app.js`. The port
-  is the website's `WEBSITE_PORT`. Restart:
+  is the website's `WEBSITE_PORT` (on Managed Server 9 `NODEJS_PORT`). Restart:
   `sudo /usr/bin/monit monitor nodejs-<website> >/dev/null 2>&1; sudo /usr/sbin/service nodejs-<website> restart`
   (what Ops One's `nodejs-restart` alias runs).
 - The deploy writes `~/cnf/php.ini` and `~/cnf/waf.conf` from the commit,
@@ -597,17 +607,25 @@ What a turbo-next project needs there, measured on 2026-12-14 and
   jobs' output to syslog (`grep 'CRON \[<website>\]' /var/log/syslog`);
   it stays. The wrapper evaluates each job once more: runs of spaces
   inside quotes become one, and a word with `*` may turn into file names,
-  so keep a job's command simple or put it into a script. A website of an
-  application type such as Drupal comes with cron jobs of its own,
-  according to Ops One's documentation: remove the one for Drupal's cron
-  with `crontab -e`, or it runs twice.
-- A website of type PHP has no Node.js: a theme build there needs `"nvm": true`
-  in the website's Custom JSON.
+  so keep a job's command simple or put it into a script. A new website
+  of type Drupal comes with Ops One's line for Drupal's cron (`*/15 * * * *
+  test -x ~/web/core/scripts/drupal && ~/web/core/scripts/drupal
+  cron:execute`), although Ops One's documentation lists such lines for
+  TYPO3 and WordPress only. It runs nothing: with `webroot: web` there is
+  no `~/web/core`, and core's `core/scripts/drupal` has no `cron:execute`
+  (Drupal 11.5). Remove it with `crontab -e`, and any other line for
+  Drupal's cron outside the deploy's marks, which would run in addition.
+- A website of type PHP or Drupal has no Node.js (no `~/.nvm`): a theme
+  build there needs `"nvm": true` in the website's Custom JSON.
 - The firewall (ModSecurity with the OWASP Core Rule Set) answers the
   app's JSON:API requests (`application/vnd.api+json`) and the form's file
   upload (`application/octet-stream`) with 403. `deploy/modsecurity/waf.conf` holds a
   website's rules whole: Ops One's recommended ones, which a new website's
-  `~/cnf/waf.conf` holds (copy them into the project once), and
+  `~/cnf/waf.conf` holds (copy them into the project once; on Managed
+  Server 10 a website of type Drupal gets them with the exclusions of the
+  OWASP CRS Drupal plugin as rules of the file, on Managed Server 9
+  without them: for a project on both, take the file of Managed Server
+  10), and
   turbo-next's `examples/modsecurity-jsonapi.conf`, which lets those
   requests through. A project without the file keeps each website's own.
   `waf-apply` takes only comments and rules (`SecRule`, `SecAction`,
