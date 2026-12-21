@@ -14,17 +14,21 @@ known_hosts:
   - server.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...
 
 environments:
+  local:
+    drupal:
+      - { name: one, url: "https://one.ddev.site" }
+      - { name: two, url: "https://two.ddev.site" }
   staging:
     maintenance: true
     drupal:
-      - { host: server.example.com, user: example-one-staging, path: web, url: "https://staging.one.example.com" }
-      - { host: server.example.com, user: example-two-staging, path: web, url: "https://staging.two.example.com" }
+      - { name: one, host: server.example.com, user: example-one-staging, path: web, url: "https://staging.one.example.com" }
+      - { name: two, host: server.example.com, user: example-two-staging, path: web, url: "https://staging.two.example.com" }
   integration:
     maintenance: true
     drupal:
-      - { host: server.example.com, user: example-one-integration, path: web }
-      - { host: server.example.com, user: example-two-integration, path: web }
+      - { name: one, host: server.example.com, user: example-one-integration, path: web, url: "https://integration.one.example.com" }
+      - { name: two, host: server.example.com, user: example-two-integration, path: web, url: "https://integration.two.example.com" }
   production:
     drupal:
-      - { host: server.example.com, user: example-one-production, path: web, url: "https://www.one.example.com" }
-      - { host: server.example.com, user: example-two-production, path: web, url: "https://www.two.example.com" }
+      - { name: one, host: server.example.com, user: example-one-production, path: web, url: "https://www.one.example.com" }
+      - { name: two, host: server.example.com, user: example-two-production, path: web, url: "https://www.two.example.com" }

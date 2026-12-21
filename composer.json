@@ -1,0 +1,23 @@
+{
+    "name": "helga-agentur/drupal-deploy",
+    "description": "Deploy Drupal 11 projects and generate Drush 13 aliases from deploy.yml.",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "drupal/core-composer-scaffold": "^11",
+        "symfony/yaml": "^7"
+    },
+    "autoload": {
+        "psr-4": {
+            "Helga\\Deploy\\": "src/"
+        }
+    },
+    "extra": {
+        "drupal-scaffold": {
+            "file-mapping": {
+                "[project-root]/.github/workflows/release.yml": "scaffold/release.yml"
+            }
+        }
+    }
+}

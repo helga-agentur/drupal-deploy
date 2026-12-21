@@ -13,6 +13,7 @@ unset GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_SHA GITHUB_REF_NAME GITHUB_REF_TYP
   DEPLOY_SLACK_TOKEN DEPLOY_DRY_RUN DEPLOY_ENVIRONMENT
 
 package_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+package_sha=$(git -C "$package_dir" rev-parse HEAD)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 passed=0
@@ -31,7 +32,11 @@ lock_for() {
   hash=$(jq -cj '{name, version, require, "require-dev", conflict, replace, provide, "minimum-stability",
       "prefer-stable", repositories, extra} | with_entries(select(.value != null)) | to_entries | sort_by(.key) | from_entries' \
     "$1/composer.json" | sed 's#/#\\/#g' | { md5sum 2>/dev/null || md5; } | cut -d' ' -f1)
-  printf '{"content-hash": "%s", "packages": [%s], "packages-dev": []}\n' "$hash" "${2:-}" >"$1/composer.lock"
+  jq -n --arg hash "$hash" --arg sha "$package_sha" --argjson more "[${2:-}]" '
+    {"content-hash": $hash, packages: ($more + [{
+      name: "helga-agentur/drupal-deploy", version: "v0.9.0", type: "library",
+      source: {type: "git", url: "https://github.com/helga-agentur/drupal-deploy.git", reference: $sha}
+    }]), "packages-dev": []}' >"$1/composer.lock"
 }
 
 # Writes composer.json of the folder $1, in which Composer's scaffold maps
@@ -53,6 +58,8 @@ compose() {
 project() {
   local dir="$work/$1"
   mkdir -p "$dir/web/themes/custom/x" "$dir/deploy/apache-decoupled" "$dir/deploy/php" "$dir/files"
+  mkdir -p "$dir/.github/workflows"
+  cp "$package_dir/scaffold/release.yml" "$dir/.github/workflows/"
   echo 'Linked into the home.' >"$dir/files/notes.txt"
   echo '{"scripts": {"build": "x"}}' >"$dir/web/themes/custom/x/package.json"
   echo '{}' >"$dir/web/themes/custom/x/package-lock.json"
@@ -446,7 +453,7 @@ environments:
     drupal: [ { host: h, user: d } ]')
 git -C "$local_run" init -q
 echo '<?php' >"$local_run/web/index.php"
-git -C "$local_run" add web/index.php assets composer.json composer.lock
+git -C "$local_run" add web/index.php assets composer.json composer.lock .github
 git -C "$local_run" -c user.email=t@t -c user.name=t -c commit.gpgSign=false commit -q -m one
 git -C "$local_run" remote add origin https://x-access-token:ghp_secret@github.com/acme/site.git
 out=$( (cd "$local_run" && DEPLOY_DRY_RUN=1 DEPLOY_ENVIRONMENT=staging bash "$package_dir/bin/deploy" 2>&1) || true)
@@ -456,6 +463,138 @@ git -C "$local_run" remote set-url origin https://github.com/acme/site.git/
 out=$( (cd "$local_run" && DEPLOY_DRY_RUN=1 DEPLOY_ENVIRONMENT=staging bash "$package_dir/bin/deploy" 2>&1) || true)
 expect "an origin ending in .git/ gives owner/name" "$out" '^export DEPLOY_REPOSITORY=acme/site$'
 
+# Use real project commits for the checks that compare files and package
+# references. Uncommitted changes must not hide a stale committed workflow.
+guard=$(project guard '
+known_hosts: ["h ssh-ed25519 AAAA"]
+composer_dev: true
+environments:
+  local:
+    drupal: [{name: demo, url: "https://demo.ddev.site"}]
+  staging:
+    composer_dev: false
+    drupal: [{name: demo, host: h, user: d, url: "https://demo.example"}]')
+git -C "$guard" init -q
+guard_commit() {
+  git -C "$guard" add assets composer.json composer.lock .github deploy.yml
+  git -C "$guard" -c user.email=t@t -c user.name=t -c commit.gpgSign=false commit -q -m fixture
+}
+guard_run() {
+  (cd "$guard" && GITHUB_REPOSITORY=example/site GITHUB_ACTIONS=true DEPLOY_DRY_RUN=1 \
+    DEPLOY_ENVIRONMENT=staging DEPLOY_ROLLBACK=true bash "${1:-$package_dir}/bin/deploy" 2>&1) || true
+}
+workflow=.github/workflows/release.yml
+cp "$guard/composer.lock" "$work/good.lock"
+cp "$guard/deploy.yml" "$work/good.yml"
+guard_commit
+out=$(guard_run)
+expect "a named Drupal website and local aliases" "$out" '^== d@h: drupal'
+echo drift >"$guard/$workflow"
+guard_commit
+cp "$package_dir/scaffold/release.yml" "$guard/$workflow"
+out=$(guard_run)
+expect "rollback checks the committed workflow" "$out" 'differs from drupal-deploy'
+expect_not "drift stops before SSH" "$out" '^== '
+git -C "$guard" rm -q --cached -f "$workflow"
+git -C "$guard" -c user.email=t@t -c user.name=t -c commit.gpgSign=false commit -qm untrack
+out=$(guard_run)
+expect "an untracked workflow is refused" "$out" 'Commit .github/workflows/release.yml'
+
+# Exercise the actual shell step embedded in the scaffold.
+sed -n '/^      - id: locked$/,/^      - uses:/s/^          //p' "$package_dir/scaffold/release.yml" >"$work/locked"
+locked() {
+  (cd "$guard" && GITHUB_OUTPUT="$work/outputs" bash "$work/locked") 2>&1
+}
+: >"$work/outputs"
+locked
+expect "workflow extracts the locked SHA" "$(cat "$work/outputs")" "^sha=$package_sha$"
+for change in '.packages=[]' '.packages+=.packages' '.packages[0].source.url="https://example.com/other"' \
+  '.packages[0].source.reference="main"' '.packages[0].source.reference+="\n"' '.packages[0].dist={type:"zip",url:"https://example.com/archive",reference:"other"}'; do
+  jq "$change" "$work/good.lock" >"$guard/composer.lock"
+  : >"$work/outputs"
+  if locked >/dev/null; then
+    echo "FAIL: locked accepted $change"
+    exit 1
+  fi
+  test ! -s "$work/outputs"
+done
+guard_commit
+out=$(guard_run)
+expect "deploy also checks dist against source" "$out" 'drupal-deploy source and commit'
+jq '.packages[0].source.reference="1111111111111111111111111111111111111111"' "$work/good.lock" >"$guard/composer.lock"
+guard_commit
+cp "$work/good.lock" "$guard/composer.lock"
+out=$(guard_run)
+expect "wrong checkout even when the working lock matches" "$out" 'checkout does not match composer.lock'
+guard_commit
+
+dist="$guard/vendor/helga-agentur/drupal-deploy"
+mkdir -p "$dist" "$guard/vendor/composer"
+cp -R "$package_dir"/{bin,lib,scaffold,server} "$dist/"
+installed="$guard/vendor/composer/installed.json"
+jq '.packages[0]."install-path"="../helga-agentur/drupal-deploy"' "$work/good.lock" >"$installed"
+out=$(guard_run "$dist")
+expect "distribution inside a project checkout" "$out" '^== d@h: drupal'
+for change in '.packages=[]' '.packages+=.packages' '.packages[0].source.reference="other"' \
+  '.packages[0]."install-path"=".."'; do
+  jq "$change" "$installed" >"$work/bad"
+  mv "$installed" "$work/original"
+  mv "$work/bad" "$installed"
+  out=$(guard_run "$dist")
+  expect "refuse installed.json with $change" "$out" '::error::.*installed.json'
+  mv "$work/original" "$installed"
+done
+
+# The preparation step needs no credentials. Skip only automatic events.
+prepare_run() {
+  : >"$work/outputs"
+  : >"$work/summary"
+  (cd "$guard" && GITHUB_REPOSITORY=example/site GITHUB_ACTIONS=true GITHUB_EVENT_NAME=$1 \
+    DEPLOY_ENVIRONMENT=$2 DEPLOY_APP_CLIENT_ID=${3:-} GITHUB_OUTPUT="$work/outputs" \
+    GITHUB_STEP_SUMMARY="$work/summary" bash "$package_dir/bin/deploy" --prepare 2>&1) || true
+}
+out=$(prepare_run release integration app)
+expect "missing integration on release" "$out" '^::notice::'
+expect "summary explains the skip" "$(cat "$work/summary")" 'no integration environment'
+expect "skip before token" "$(cat "$work/outputs")" '^skip=true$'
+out=$(prepare_run workflow_dispatch integration app)
+expect "missing manual target" "$out" '::error::.*no environment'
+out=$(prepare_run workflow_dispatch local)
+expect "local cannot deploy" "$out" '::error::local is for Drush'
+sed 's/^  staging:/  production:/' "$work/good.yml" >"$guard/deploy.yml"
+out=$(prepare_run push staging app)
+expect "missing staging on push" "$(cat "$work/outputs")" '^skip=true$'
+echo '  staging: null' >>"$guard/deploy.yml"
+out=$(prepare_run push staging app)
+expect "present null target is malformed" "$out" '^::error::'
+test ! -s "$work/outputs"
+cp "$work/good.yml" "$guard/deploy.yml"
+out=$(prepare_run push staging)
+expect "public packages need no App" "$(cat "$work/outputs")" '^skip=false$'
+out=$(prepare_run push staging app)
+expect "no SSH sources fails before token" "$out" '^::error::.*GitHub App'
+test ! -s "$work/outputs"
+jq '
+  def package($name; $url): {name: $name, version: "1.0.0", source: {type:"git", url:$url, reference:"abc"}};
+  .packages += [package("a/one"; "git@github.com:Example/one.git"),
+                package("a/duplicate"; "git@github.com:example/one.git"),
+                package("a/other"; "git@github.com:elsewhere/two.git"),
+                package("a/public"; "https://github.com/example/public.git")] |
+  ."packages-dev" = [package("a/dev"; "git@github.com:example/dev.git")]' "$work/good.lock" >"$guard/composer.lock"
+guard_commit
+out=$(prepare_run push staging app)
+expect "false overrides true, unique, same owner and SSH only" "$(cat "$work/outputs")" '^repositories=one$'
+expect_not "prepare never deploys" "$out" '^== '
+sed '/composer_dev: false/d' "$work/good.yml" >"$guard/deploy.yml"
+out=$(prepare_run push staging app)
+expect "inherited composer_dev includes development packages" "$(cat "$work/outputs")" '^repositories=dev,one$'
+sed 's@Example/one.git@Example/one,extra.git@' "$guard/composer.lock" >"$work/bad"
+mv "$work/bad" "$guard/composer.lock"
+guard_commit
+out=$(prepare_run push staging app)
+expect "invalid App repository stops preparation" "$out" '^::error::.*GitHub App'
+test ! -s "$work/outputs"
+
 # Composer creates the web root: a commit that tracks nothing in web/ is
 # deployed, where composer.json names web/ as its web root, also as ./web.
 no_web=$(project no-web '
@@ -464,7 +603,7 @@ environments:
   staging:
     drupal: [ { host: h, user: d } ]')
 git -C "$no_web" init -q
-git -C "$no_web" add assets composer.json composer.lock
+git -C "$no_web" add assets composer.json composer.lock .github
 git -C "$no_web" -c user.email=t@t -c user.name=t -c commit.gpgSign=false commit -q -m one
 git -C "$no_web" remote add origin https://github.com/acme/site.git
 no_web_run() { (cd "$no_web" && DEPLOY_DRY_RUN=1 DEPLOY_ENVIRONMENT=staging bash "$package_dir/bin/deploy" 2>&1) || true; }
@@ -506,7 +645,7 @@ SSH
 chmod +x "$work/bin/ssh"
 : >"$work/state-ssh"
 out=$( (cd "$local_run" && PATH="$work/bin:$PATH" GITHUB_ACTIONS=true DEPLOY_STATE="$work/state-ssh" \
-  DEPLOY_ENVIRONMENT=staging GITHUB_REPOSITORY=example/site GITHUB_SHA=0123456789abcdef0123456789abcdef01234567 \
+  DEPLOY_ENVIRONMENT=staging GITHUB_REPOSITORY=example/site GITHUB_SHA="$(git rev-parse HEAD)" \
   GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main bash "$package_dir/bin/deploy" 2>&1) || true)
 state=$(cat "$work/state-ssh")
 expect "a failed step is recorded" "$state" '^failed_at=.*Composer\\ install'
@@ -1145,12 +1284,15 @@ known_hosts: ["h ssh-ed25519 AAAA"]
 environments:
   staging:
     drupal: [ { host: h, user: d } ]')
+git -C "$warned" init -q
+git -C "$warned" add assets composer.json composer.lock .github
+git -C "$warned" -c user.email=t@t -c user.name=t -c commit.gpgSign=false commit -q -m one
 : >"$work/state-warnings"
 out=$( (cd "$warned" && PATH="$work/bin:$PATH" GITHUB_ACTIONS=true DEPLOY_STATE="$work/state-warnings" \
-  DEPLOY_ENVIRONMENT=staging GITHUB_REPOSITORY=example/site GITHUB_SHA=0123456789abcdef0123456789abcdef01234567 \
+  DEPLOY_ENVIRONMENT=staging GITHUB_REPOSITORY=example/site GITHUB_SHA="$(git rev-parse HEAD)" \
   GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main bash "$package_dir/bin/deploy" 2>&1) || true)
 expect "the checks run first" "$out" '^== d@h: drupal, checks$'
-expect "then the deploy" "$out" '^Deployed main \(0123456\) to staging\.$'
+expect "then the deploy" "$out" '^Deployed main \([0-9a-f]{7}\) to staging\.$'
 out=$(notify production success "" "$work/state-warnings")
 expect "notify: how many warnings" "$out" 'Warnings \(4\):'
 expect "notify: the first warning, without the carriage return" "$out" '^• Configuration was changed on ~/web since the last deploy; drush deploy overwrites it: system\.site\.$'

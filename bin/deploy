@@ -29,7 +29,7 @@
 
 set -euo pipefail
 
-package_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+package_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 # shellcheck source=../lib/runner.sh
 . "$package_dir/lib/runner.sh"
 
@@ -403,8 +403,6 @@ read_cron_jobs() {
 load_settings() {
   jq -e '.environments | type == "object"' <<<"$config" >/dev/null ||
     fail "environments in $config_file must map each environment's name to its settings."
-  config_env=$(jq -c --arg env "$environment" '.environments[$env] | objects' <<<"$config")
-  [ -n "$config_env" ] || fail "$config_file has no environment \"$environment\"."
   # It names the dumps on the servers.
   [[ $environment =~ ^[A-Za-z0-9._-]+$ ]] ||
     fail "The environment \"$environment\" in $config_file needs a name of letters, digits, ., _ and -."
@@ -421,10 +419,39 @@ load_settings() {
     ((.slack | objects | extra(["channel", "notify"])) | "slack: \(.)"),
     (.environments | to_entries[] | .key as $env | .value | objects
       | ((extra($settings + ["drupal", "app"])) | "environments.\($env): \(.)"),
-        ((.drupal | arrays | .[] | objects | extra(["host", "user", "path", "url", "webroot", "links", "checks"])) | "environments.\($env).drupal: \(.)"),
+        ((.drupal | arrays | .[] | objects | extra(["name", "host", "user", "path", "url", "webroot", "links", "checks"])) | "environments.\($env).drupal: \(.)"),
         ((.app | arrays | .[] | objects | extra(["host", "user", "port", "restart", "entry", "path", "url", "checks"])) | "environments.\($env).app: \(.)"))
   ' <<<"$config" | head -n 5 | paste -sd ',' - | sed 's/,/, /g')
   [ -z "$unknown" ] || fail "$config_file has keys it does not know (misspelled?): $unknown."
+
+  [ "$environment" != local ] || fail "local is for Drush aliases only and cannot be deployed."
+  jq -e '
+    .environments | all(.[]; type == "object") and
+    (if has("local") then .local |
+        (keys == ["drupal"]) and (.drupal | type == "array" and length > 0 and
+          all(.[]; type == "object" and (keys - ["name", "url"] == []) and
+            (.url | type == "string" and test("^https?://[^[:space:]]+$"))))
+     else true end) and
+    all(.[] | .drupal | arrays | .[] | objects | select(has("name"));
+        .name | type == "string" and test("\\A[A-Za-z0-9_-]+\\z") and . != "self")
+  ' <<<"$config" >/dev/null ||
+    fail "Check environment maps, Drupal website names and local.drupal in $config_file. Each local website needs only a URL and an optional name."
+
+  if ! jq -e --arg env "$environment" '.environments | has($env)' <<<"$config" >/dev/null; then
+    if [ "$prepare" = 1 ]; then
+      case "${GITHUB_EVENT_NAME:-}:$environment" in
+        push:staging | release:integration)
+          local notice="Skipping deploy because $config_file has no $environment environment."
+          say "::notice::$notice"
+          echo "$notice" >>"$GITHUB_STEP_SUMMARY"
+          echo 'skip=true' >>"$GITHUB_OUTPUT"
+          exit 0
+          ;;
+      esac
+    fi
+    fail "$config_file has no environment \"$environment\"."
+  fi
+  config_env=$(jq -c --arg env "$environment" '.environments[$env]' <<<"$config")
 
   check_type tags 'type == "string"' 'stable, release or any'
   check_type app_dir 'type == "string"' 'a folder of the project'
@@ -655,6 +682,61 @@ check_lock_file() {
   say "composer.lock belongs to composer.json."
 }
 
+# The workflow checks out the locked source. A developer may be running a
+# source checkout or a Composer distribution nested in the project worktree.
+check_deploy_package() {
+  local workflow=.github/workflows/release.yml locked top installed path
+  if ! in_commit "$workflow" || commit_link "$workflow"; then
+    fail "Commit $workflow. On first install remove only /release.yml from .github/workflows/.gitignore, remove that file if empty and stage the workflow."
+  fi
+  commit_file "$workflow" | cmp -s - "$package_dir/scaffold/release.yml" ||
+    fail "The committed $workflow differs from drupal-deploy. Run ddev composer install and commit the scaffolded workflow and composer.lock together."
+
+  locked=$(commit_file composer.lock | jq -ser '
+    if length != 1 or (.[0].packages | type) != "array" then error("invalid composer.lock") else .[0] end
+    | [.packages[] | select(.name == "helga-agentur/drupal-deploy")]
+    | if length != 1 then error("expected one production package") else .[0] end
+    | .source.reference as $sha
+    | select(.source.type == "git" and
+             .source.url == "https://github.com/helga-agentur/drupal-deploy.git" and
+             ($sha | test("\\A[0-9a-f]{40}\\z")) and
+             (has("dist") == false or .dist.reference == $sha))
+    | $sha') || fail "Check the drupal-deploy source and commit in composer.lock."
+
+  top=$(git -C "$package_dir" rev-parse --show-toplevel 2>/dev/null || true)
+  if [ -n "$top" ] && [ "$(cd "$top" && pwd -P)" = "$package_dir" ]; then
+    [ "$(git -C "$package_dir" rev-parse HEAD)" = "$locked" ] ||
+      fail "The drupal-deploy checkout does not match composer.lock."
+  else
+    installed=vendor/composer/installed.json
+    path=$(jq -ser --arg ref "$locked" '
+      select(length == 1) | .[0].packages | arrays
+      | map(select(.name == "helga-agentur/drupal-deploy"))
+      | select(length == 1) | .[0]
+      | select(.source.reference == $ref and (has("dist") == false or .dist.reference == $ref))
+      | ."install-path" | strings | select(length > 0)' "$installed") ||
+      fail "Cannot match drupal-deploy in $installed to composer.lock. Run ddev composer install."
+    [ "$(cd "vendor/composer/$path" 2>/dev/null && pwd -P)" = "$package_dir" ] ||
+      fail "The drupal-deploy path in $installed differs from the running package."
+  fi
+}
+
+# An empty repositories input would grant access to the whole installation.
+# Composer's GitHub driver uses SSH source URLs for private repositories.
+app_repositories() {
+  local repositories
+  repositories=$(commit_file composer.lock | jq -er --arg owner "${repository%/*}" --argjson dev "$composer_dev" '
+    ("git@github.com:" + ($owner | ascii_downcase) + "/") as $prefix
+    | [.packages[], (if $dev == 1 then ."packages-dev"[] else empty end)]
+    | map(.source.url | strings | select(ascii_downcase | startswith($prefix))
+        | .[($prefix | length):] | sub("\\.git\\z"; "")
+        | if test("\\A[A-Za-z0-9_.-]{1,100}\\z") and . != "." and . != ".." then .
+          else error("invalid GitHub repository name") end)
+    | unique_by(ascii_downcase) | join(",") | select(length > 0)') ||
+    fail "Check the GitHub App configuration. Expected locked GitHub SSH sources of ${repository%/*} with valid repository names."
+  echo "repositories=$repositories" >>"$GITHUB_OUTPUT"
+}
+
 # Prints 1 for true, 0 for false or nothing; fails on another value.
 flag_value() {
   case "$1" in
@@ -865,6 +947,14 @@ on_exit() {
 
 trap on_exit EXIT
 
+# The action runs the same checks before assigning any deploy credentials.
+prepare=0
+case "${1:-}" in
+  --prepare) prepare=1 ;;
+  "") ;;
+  *) fail "Unknown argument to bin/deploy." ;;
+esac
+
 [ -n "$environment" ] || fail "DEPLOY_ENVIRONMENT is not set."
 command -v jq >/dev/null 2>&1 || fail "jq is missing."
 
@@ -878,7 +968,18 @@ resolve_ref
 load_config
 load_settings
 check_ref
+if [ "$dry_run" != 1 ]; then
+  git cat-file -e "$sha^{commit}" 2>/dev/null || fail "The commit to deploy is not in the project checkout."
+fi
 check_lock_file
+check_deploy_package
+if [ "$prepare" = 1 ]; then
+  if [ -n "${DEPLOY_APP_CLIENT_ID:-}" ]; then
+    app_repositories
+  fi
+  echo 'skip=false' >>"$GITHUB_OUTPUT"
+  exit 0
+fi
 
 # Who started the deploy and where its log is, for the records on the
 # websites.

@@ -16,6 +16,9 @@ known_hosts:
   - server.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...
 
 environments:
+  local:
+    drupal:
+      - url: https://example.ddev.site
   staging:
     drupal:
       - host: server.example.com

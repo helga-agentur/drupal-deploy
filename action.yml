@@ -16,10 +16,6 @@ inputs:
     description: Private key of that GitHub App.
     required: false
     default: ""
-  github-app-repositories:
-    description: The private packages the token may read, comma-separated repository names of the project's owner. Empty means every repository the App is installed on.
-    required: false
-    default: ""
   slack-token:
     description: Slack bot token. Without it, nothing is posted.
     required: false
@@ -40,19 +36,31 @@ inputs:
 runs:
   using: composite
   steps:
+    - id: prepare
+      shell: bash
+      env:
+        DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        DEPLOY_CONFIG: ${{ inputs.config }}
+        DEPLOY_APP_CLIENT_ID: ${{ inputs.github-app-client-id }}
+        DEPLOY_ROLLBACK: ${{ inputs.rollback }}
+        DEPLOY_RESTORE_DUMP: ${{ inputs.restore-dump }}
+        DEPLOY_STATE: ${{ runner.temp }}/drupal-deploy-state
+      run: exec bash "$GITHUB_ACTION_PATH/bin/deploy" --prepare
+
     # A token for this run only: read access to the private packages,
     # valid for one hour, revoked when the job ends.
     - id: token
-      if: inputs.github-app-client-id != ''
+      if: steps.prepare.outputs.skip == 'false' && inputs.github-app-client-id != '' && steps.prepare.outputs.repositories != ''
       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       with:
         client-id: ${{ inputs.github-app-client-id }}
         private-key: ${{ inputs.github-app-private-key }}
         owner: ${{ github.repository_owner }}
-        repositories: ${{ inputs.github-app-repositories }}
+        repositories: ${{ steps.prepare.outputs.repositories }}
         permission-contents: read
 
     - id: deploy
+      if: steps.prepare.outputs.skip == 'false'
       shell: bash
       env:
         DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
@@ -70,7 +78,7 @@ runs:
       run: exec bash "$GITHUB_ACTION_PATH/bin/deploy"
 
     # Runs after a failed step and after a cancel too.
-    - if: always()
+    - if: always() && steps.prepare.outputs.skip != 'true'
       shell: bash
       env:
         DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
