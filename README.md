@@ -2,8 +2,9 @@
 
 Deploys a Drupal project to its websites over SSH, and reports the result to
 Slack. A decoupled project with turbo-next gets its app (Next.js) deployed
-to its own website too. One GitHub Action replaces the deploy scripts and
-workflows that each project carried.
+to its own website too. Install this Composer package once for Drupal 11
+and Drush 13. It supplies the [GitHub workflow](scaffold/release.yml) and
+generates [Drush aliases](#drush-aliases) from the same `deploy.yml`.
 
 ## What a deploy does
 
@@ -169,19 +170,48 @@ deploys off one website.
 
 ## Set up a project
 
-1. Copy [examples/release.yml](examples/release.yml) to
-   `.github/workflows/release.yml`. It deploys staging on a push to `main`,
-   integration on a published pre-release, and production when started by
-   hand on a stable tag `vX.Y.Z`; started by hand, it also takes a
-   [rollback](#rollback). A tag can be moved by whoever may push to
-   this repository: pin a commit
-   (`helga-agentur/drupal-deploy@<sha> # v0.8.3`) for a fixed version.
-2. Write `deploy.yml` in the project's root: start from
-   [examples/deploy.yml](examples/deploy.yml) or, for turbo-next,
-   [examples/deploy-decoupled.yml](examples/deploy-decoupled.yml). Remove
-   from the workflow what the project has no environment for. Drupal's
-   settings go into `assets/scaffold/`, mapped in `composer.json` ([Files
-   for Composer](#files-for-composer)).
+1. Write `deploy.yml` in the project root. Start from the
+   [multisite example](examples/deploy.yml) or the
+   [decoupled example](examples/deploy-decoupled.yml). Keep only the
+   environments the project has. Put Drupal's settings in
+   `assets/scaffold/` and [map them in Composer](#files-for-composer).
+   Add `/drush/sites/*.site.yml` to the project's `.gitignore`.
+2. Merge the following entries into the project's `composer.json`.
+   Keep the existing scaffold settings and append `@drush-aliases` to any
+   existing hooks. The package comes from GitHub and belongs in `require`
+   so the hooks also work on production installs with `--no-dev`.
+
+   ```json
+   {
+     "repositories": [
+       {"type": "vcs", "url": "https://github.com/helga-agentur/drupal-deploy.git"}
+     ],
+     "require": {
+       "helga-agentur/drupal-deploy": "~0.9"
+     },
+     "extra": {
+       "drupal-scaffold": {
+         "allowed-packages": ["helga-agentur/drupal-deploy"]
+       }
+     },
+     "scripts": {
+       "drush-aliases": "Helga\\Deploy\\Composer\\DrushAliases::generate",
+       "post-install-cmd": ["@drush-aliases"],
+       "post-update-cmd": ["@drush-aliases"]
+     }
+   }
+   ```
+
+   Run `ddev composer update helga-agentur/drupal-deploy` in the project.
+   Drupal's existing scaffold plugin writes the complete
+   `.github/workflows/release.yml`. On first install, if the file is
+   untracked, remove only the generated `/release.yml` line from
+   `.github/workflows/.gitignore` and delete that ignore file if empty.
+   Stage the workflow with `git add .github/workflows/release.yml`.
+   Commit it with the updated Composer files, `deploy.yml` and ignore rules.
+   Keep the workflow tracked and let scaffold overwrite it on every update.
+   Make changes to the shared template here.
+
 3. Secrets and variables of the repository (on GitHub Free, private
    repositories get no organization secrets):
 
@@ -224,6 +254,99 @@ deploys off one website.
    website without its domain or behind a password at the hoster until
    then, and install right after the first deploy.
 
+## Updating and checking the workflow
+
+Run one command from the project root.
+
+```bash
+ddev composer update helga-agentur/drupal-deploy
+```
+
+Review the changes and commit `composer.lock` together with any change to
+`.github/workflows/release.yml`. The constraint `~0.9` includes 0.9.0 and
+later 0.x releases, including 0.10.0. Review minor releases for breaking
+changes while the project is on 0.x.
+
+A push to `main` deploys staging. Publishing a pre-release deploys
+integration. Start production by hand from a stable project tag
+`vX.Y.Z`. If an automatic target is absent, the job writes a notice in
+its summary and skips the App token, deploy and Slack notification.
+A missing manual target or malformed target fails. The workflow always
+offers the same three deployment choices.
+
+The workflow reads the commit of the one production package in
+`composer.lock`, checks the Git source and any distribution reference,
+checks out that commit into `.drupal-deploy` and verifies its HEAD before
+running the local action. Reserve that directory for Actions. Before SSH,
+including on rollback, `bin/deploy` compares the committed workflow with
+the package template and checks the running package against the committed
+lock. A source checkout uses its own Git HEAD. For a distribution install
+the package path and reference must match `vendor/composer/installed.json`.
+
+Add an independent check to the project's pull request checks after
+`composer install`. Compare against the committed copy because scaffold
+can already have corrected a stale workflow in the working tree.
+
+```bash
+set -euo pipefail
+workflow=.github/workflows/release.yml
+git show "HEAD:$workflow" | cmp - vendor/helga-agentur/drupal-deploy/scaffold/release.yml
+git diff --exit-code HEAD -- composer.lock "$workflow"
+```
+
+This keeps the tracked workflow identical when Composer runs on Ops One.
+If the check fails, run `ddev composer install` locally and review the diff.
+
+## Drush aliases
+
+Use a `url` for each Drupal website. A local entry takes only a URL and
+an optional `name`. The deploy never targets `local`. For a single site,
+leave the name out in every environment.
+
+```yaml
+environments:
+  local:
+    drupal:
+      - url: https://example.ddev.site
+  production:
+    drupal:
+      - host: server.example.com
+        user: example-production
+        path: project
+        url: https://www.example.com
+```
+
+The hooks write `drush/sites/self.site.yml` for this example, giving
+`@local` and `@production`. Use a different name for each tenant and
+keep it the same across environments. For example, `name: agrotech`
+gives `drush/sites/agrotech.site.yml`, `@agrotech.local` and
+`@agrotech.production`. Use letters, digits, underscores and hyphens
+for Drush site and environment names. Leave `self` reserved. App websites
+have no aliases. Naming a tenant does not limit a deploy to that tenant.
+
+Drush gets the website URL as its URI. Remote aliases use the website's
+host and user with `/home/<user>/<path>/<docroot>`. Both folders default
+to `web`. The local root is the directory Composer runs in plus the
+effective `docroot`, typically `/var/www/html/web` inside DDEV.
+After a host install or an edit to `deploy.yml`, run
+`ddev composer drush-aliases` to refresh the aliases inside DDEV.
+Only generated files are replaced or removed. Errors produce a warning
+and Composer continues. Check the generated files after any warning.
+
+Use native Drush 13 commands with your own SSH access. Drush finds
+`vendor/bin/drush` relative to the Drupal root. Confirm the direction
+before syncing. These commands replace local database contents and can
+overwrite local files.
+
+```bash
+ddev drush @production status
+ddev drush sql:sync @production @local
+ddev drush rsync @production:%files/ @local:%files/
+```
+
+For a named site use the matching pair, for example
+`ddev drush sql:sync @agrotech.production @agrotech.local`.
+
 ## Access
 
 Whoever has write access to a project can change its workflow in a branch
@@ -241,9 +364,14 @@ and read its secrets. The tag rule protects nothing against them. So:
   "Contents: read", installed on the shared packages only, never on client
   projects. Its key is in every project that uses it, so anyone with write
   access to one of them can read every repository the App is installed on.
-  List the packages a project needs in `github-app-repositories`. Its
-  token goes to the Drupal websites only and wins over a GitHub token the
-  server has for Composer.
+  Set both App values only for projects that need them. The action reads
+  `git@github.com:owner/repo.git` sources in `composer.lock` that belong
+  to the project's owner, removes duplicates and includes `packages-dev` only
+  when the target uses `composer_dev: true`. An empty or invalid list with
+  the App configured stops the run before it requests a token. Review
+  private packages locked over HTTPS or under another owner separately.
+  The token goes only to Drupal websites and takes precedence over the
+  server's GitHub token for Composer.
 - The Slack bot token lets them post as the bot.
 - Never start a deploy on `pull_request` or `pull_request_target`, where
   code of a fork would get the SSH key.
@@ -295,13 +423,14 @@ does not name is refused, except at the top a key that starts with `x-`
 | `docroot` | `web` | Drupal's folder in the checkout: the web root that `composer.json` names (`extra.drupal-scaffold.locations.web-root`, such as `web/`), which `composer install` creates where the project tracks nothing in it. |
 | `app_dir` | `nextjs` | The app's folder in the repository, with `package.json` (a `build` script) and `package-lock.json`. |
 | `releases_keep` | `3` | Finished app releases kept. |
-| `environments.<name>.drupal` | required | The Drupal websites, each with `host`, `user`, `path` (checkout in the home, default `web`), `url` (checked at the end: it has to answer below 400, or 401 behind a password), `checks` (paths below `url` checked after it, with the same rule: a path such as `/user/login`, or a map with `path`, `status` (the code it has to answer with; redirects are followed unless it is a 3xx) and `contains` (text the answer has to hold; `{commit}` and `{short}` become the deployed commit), such as `{ path: /api/version, contains: "{short}" }`), `webroot` (decoupled: default `www`, outside the checkout; `web` on a website of [Ops One's](#ops-one-managed-server) type Drupal, then a `path` other than `web`), `links` (link in the home: file in the checkout; no link in the checkout, the web root or another link, nor at `~/cnf`, `~/cnf/php.ini` or `~/cnf/waf.conf`, which the deploy writes). |
+| `environments.<name>.drupal` | required | The remote Drupal websites, each with optional `name` for [Drush aliases](#drush-aliases), `host`, `user`, `path` (checkout in the home, default `web`), `url` (checked at the end: it has to answer below 400, or 401 behind a password), `checks` (paths below `url` checked after it, with the same rule: a path such as `/user/login`, or a map with `path`, `status` (the code it has to answer with; redirects are followed unless it is a 3xx) and `contains` (text the answer has to hold; `{commit}` and `{short}` become the deployed commit), such as `{ path: /api/version, contains: "{short}" }`), `webroot` (decoupled: default `www`, outside the checkout; `web` on a website of [Ops One's](#ops-one-managed-server) type Drupal, then a `path` other than `web`), `links` (link in the home: file in the checkout; no link in the checkout, the web root or another link, nor at `~/cnf`, `~/cnf/php.ini` or `~/cnf/waf.conf`, which the deploy writes). |
+| `environments.local.drupal` | optional | Local Drupal websites with `url` and optional `name` for [Drush aliases](#drush-aliases). |
 | `environments.<name>.app` | decoupled: required | The app websites, each with `host`, `user`, `port` (1 to 65535), `restart` (command that stops the running app and starts it anew; a reload that keeps the port open, such as `pm2 reload` in cluster mode, never passes the check), `entry` (start file in the home that the daemon runs, default `app.js`, outside `path`), `path` (default `app`), `url`, `checks` (as for Drupal). The Drupal websites' routing uses the first app website's port: it changes with the Drupal deploy, before the app's, so a new port leaves the site without its app until the app's deploy is through (deploy such a change while you watch, and again if the app's deploy fails). |
 
 Paths (`path`, `webroot`, `entry`, `docroot`, `app_dir`, `theme`, `links`)
 are plain and relative: names of letters, digits, `.`, `_` and `-`, joined
 by `/`; no leading or trailing `/`, no `.` or `..` as a name. The environments `staging`,
-`integration` and `production` are the ones the example workflow knows.
+`integration` and `production` are the ones the workflow offers.
 
 ## Files for the servers
 
@@ -471,14 +600,14 @@ addition: remove it.
 
 Going back to an older tag is a deploy of that tag as a rollback: start the
 workflow by hand, "Use workflow from" the older tag, with the environment
-and `rollback` ticked ([examples/release.yml](examples/release.yml) has
+and `rollback` ticked ([the workflow](scaffold/release.yml) has
 the inputs). Without `rollback`, a commit that does not contain the one a
 website runs stops the deploy where `older_code` is `stop`, as on
 production and integration by default.
 
-The run uses the workflow file and the action of that tag: a tag from
-before the project's workflow had the `rollback` input cannot be rolled
-back to this way. [From a machine](#run-it-from-a-machine), with
+Use the workflow and the locked action of the tag you are returning to.
+For a local rollback, check out the tag and run `ddev composer install`
+first. [From a machine](#run-it-from-a-machine), with
 `DEPLOY_ROLLBACK=1`, any commit that the checks before any change let
 through can, but one from before a change of the servers (such as the
 move of the settings to `assets/scaffold/`) may not start there.
@@ -646,7 +775,7 @@ checked out (and pushed: the servers fetch it from GitHub) and SSH access to
 the websites,
 
 ```bash
-DEPLOY_ENVIRONMENT=staging bash /path/to/deploy/bin/deploy
+DEPLOY_ENVIRONMENT=staging bash vendor/helga-agentur/drupal-deploy/bin/deploy
 ```
 
 `DEPLOY_DRY_RUN=1` runs every check and shows what would be sent to each
@@ -663,7 +792,7 @@ of the dumps.
 ## Moving a project to it
 
 GitHub starts a workflow by hand only when it is on the repository's
-default branch, and the example deploys on a push to `main`: while the
+default branch, and the workflow deploys on a push to `main`: while the
 move is on another branch, deploy from a machine ([Run it from a
 machine](#run-it-from-a-machine)).
 
@@ -719,8 +848,14 @@ Check that the site runs without `require-dev` first, or set
 
 ## Development
 
+`bash test/composer.sh` installs the package from a disposable Git repository,
+updates from a test tag at 0.9.0 to one at 0.10.0 and checks Drupal scaffold,
+alias generation, existing hooks and a clean production install. It needs
+PHP 8.3 or later, Composer 2, Git, jq and access to the dependencies.
+
 `bash test/dry-run.sh` checks config reading, the decoupled detection, the
-tag rule, the files of `deploy/` and `assets/scaffold/`, Drupal's settings
+tag rule, action preparation, package and workflow consistency,
+the files of `deploy/` and `assets/scaffold/`, Drupal's settings
 and the values for the servers without connecting anywhere.
 `bash test/crontab.sh` checks the cron jobs step with a stand-in `crontab`,
 and runs the written jobs as cron does. `bash test/server.sh` checks the
