@@ -411,6 +411,16 @@ environments:
 out=$(run "$block" staging branch main)
 expect "known_hosts as a block of lines" "$out" '== d@h2: drupal'
 
+two_keys=$(project two-host-keys '
+known_hosts:
+  - h ssh-ed25519 AAAA
+  - h ssh-ed25519 BBBB
+environments:
+  staging:
+    drupal: [ { host: h, user: d } ]')
+out=$(run "$two_keys" staging branch main)
+expect "a host with its old and its new key" "$out" '== d@h: drupal'
+
 nonmap=$(project environments-list '
 known_hosts: ["h ssh-ed25519 AAAA"]
 environments: [staging]')

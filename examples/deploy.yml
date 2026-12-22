@@ -9,7 +9,8 @@ theme: web/themes/custom/example  # npm ci, then npm run build
 commands:                          # run in the checkout after the deploy
   - drush theme:dev off
 
-# Host keys of the servers: ssh-keyscan -t ed25519 <host>
+# Host keys of the servers: ssh-keyscan -t ed25519 <host>, then check them
+# (README, Host keys).
 known_hosts:
   - server.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...
 

@@ -173,7 +173,8 @@ deploys off one website.
 1. Write `deploy.yml` in the project root. Start from the
    [multisite example](examples/deploy.yml) or the
    [decoupled example](examples/deploy-decoupled.yml). Keep only the
-   environments the project has. Put Drupal's settings in
+   environments the project has, and [check the servers' host
+   keys](#host-keys) before you add them. Put Drupal's settings in
    `assets/scaffold/` and [map them in Composer](#files-for-composer).
    Add `/drush/sites/*.site.yml` to the project's `.gitignore`.
 2. Merge the following entries into the project's `composer.json`.
@@ -415,7 +416,7 @@ does not name is refused, except at the top a key that starts with `x-`
 | `decoupled` | `auto` | `auto`: decoupled when `<app_dir>/package.json` exists and the project is `helga-agentur/turbo-next` itself (name in `composer.json`) or requires it (`composer.lock`); app websites listed while this does not hold are refused. Or `true`, `false` (leaves the app websites out). A decoupled project needs `deploy/apache-decoupled/routing.htaccess` with a proxy to `127.0.0.1:3000`. |
 | `slack.channel` | none | Slack channel ID. Without it nothing is posted. The bot has to be a member of the channel. |
 | `slack.notify` | `[integration, production]` | Environments that report to Slack. |
-| `known_hosts` | required | Host keys of the servers, lines as `ssh-keyscan -t ed25519 <host>` prints them (a list, or a block of lines). Check them against a known source. |
+| `known_hosts` | required | Host keys of the servers, lines as `ssh-keyscan -t ed25519 <host>` prints them (a list, or a block of lines), [checked](#host-keys). |
 | `maintenance` | `true` on production | Maintenance mode during the deploy. |
 | `dumps_keep` | `2` on production, else `1` | Database dumps kept per checkout in `~/db-dumps`. A deploy that takes up an unfinished one removes none, nor does a rollback. |
 | `composer_dev` | `false` | `true` installs `require-dev` on the servers too. |
@@ -439,6 +440,40 @@ Paths (`path`, `webroot`, `entry`, `docroot`, `app_dir`, `theme`, `links`)
 are plain and relative: names of letters, digits, `.`, `_` and `-`, joined
 by `/`; no leading or trailing `/`, no `.` or `..` as a name. The environments `staging`,
 `integration` and `production` are the ones the workflow offers.
+
+### Host keys
+
+A GitHub runner starts without any known server, so `deploy.yml` lists
+the servers' public host keys in `known_hosts`. The deploy connects to no
+server that shows another key: one that only pretends to be the project's
+would get the tokens the deploy sends along. Host keys are public and belong
+in git.
+
+`ssh-keyscan` prints the key of whoever answers and checks nothing. Compare
+it with the key stored on a machine that already connects to the server,
+such as your own:
+
+```bash
+ssh-keyscan -t ed25519 server.example.com
+```
+
+```bash
+ssh-keygen -F server.example.com
+```
+
+The `ssh-ed25519` keys of both have to be the same. When no machine knows
+the server yet, ask the hoster for the key's fingerprint and compare it with
+the scan's:
+
+```bash
+ssh-keyscan -t ed25519 server.example.com | ssh-keygen -lf -
+```
+
+When a server gets a new key, every project that deploys to it needs the new
+line. A host may have several lines: add the new key beside the old one
+before the change, and remove the old one after it, so no deploy fails in
+between. A deploy that fails with "Host key verification failed." met a key
+that is not listed: find out why it changed before you replace the line.
 
 ## Files for the servers
 
