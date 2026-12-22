@@ -12,52 +12,59 @@ slack:
 # turbo-next's for JSON:API and the form's file upload) into each Drupal
 # website's ~/cnf and applies them.
 
+# One address serves both: Drupal's url ends in /cms, the app's is the
+# address itself. The deploy checks each, and the Drush aliases take
+# Drupal's, so that drush uli links to Drupal and not to the app.
+
 known_hosts:
   - server.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...
 
 environments:
   local:
     drupal:
-      - url: https://example.ddev.site
+      - url: https://example.ddev.site/cms
   staging:
     drupal:
       - host: server.example.com
         user: example-staging-backend
         path: project          # the checkout, in the website's home
         webroot: web           # Ops One's web root for type Drupal; gets the routing .htaccess and the link cms
-        url: https://staging.example.com
-        checks: [/cms/user/login]  # the url reaches the app; Drupal is below /cms
+        url: https://staging.example.com/cms
+        checks: [/user/login]
     app:
       - host: server.example.com
         user: example-staging-frontend
         port: 40001            # the app website's port; the routing proxies to it
         entry: app.js          # the file the website's Node.js daemon starts
         restart: sudo /usr/bin/monit monitor nodejs-example-staging-frontend >/dev/null 2>&1; sudo /usr/sbin/service nodejs-example-staging-frontend restart
+        url: https://staging.example.com
   integration:
     drupal:
       - host: server.example.com
         user: example-integration-backend
         path: project
         webroot: web
-        url: https://integration.example.com
-        checks: [/cms/user/login]  # the url reaches the app; Drupal is below /cms
+        url: https://integration.example.com/cms
+        checks: [/user/login]
     app:
       - host: server.example.com
         user: example-integration-frontend
         port: 40002
         entry: app.js
         restart: sudo /usr/bin/monit monitor nodejs-example-integration-frontend >/dev/null 2>&1; sudo /usr/sbin/service nodejs-example-integration-frontend restart
+        url: https://integration.example.com
   production:
     drupal:
       - host: server.example.com
         user: example-production-backend
         path: project
         webroot: web
-        url: https://www.example.com
-        checks: [/cms/user/login]  # the url reaches the app; Drupal is below /cms
+        url: https://www.example.com/cms
+        checks: [/user/login]
     app:
       - host: server.example.com
         user: example-production-frontend
         port: 40003
         entry: app.js
         restart: sudo /usr/bin/monit monitor nodejs-example-production-frontend >/dev/null 2>&1; sudo /usr/sbin/service nodejs-example-production-frontend restart
+        url: https://www.example.com
